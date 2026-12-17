@@ -1,0 +1,277 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email == 'llmsaivideos@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    // Validation Blueprints (tolerate legacy fields on pre-existing documents while requiring only clean fields)
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+        'uid', 'email', 'displayName', 'role',
+        'totalGenerations', 'totalWordsGenerated',
+        'status', 'defaultLanguage', 'defaultTone', 'theme', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid', 'email', 'displayName', 'photoURL', 'role',
+        'totalGenerations', 'totalWordsGenerated',
+        'status', 'defaultLanguage', 'defaultTone', 'theme', 'createdAt', 'updatedAt',
+        'plan', 'creditsUsed', 'creditsLimit'
+      ])
+      && data.uid is string && data.uid == userId && data.uid.size() <= 128
+      && data.email is string && data.email.size() >= 3 && data.email.size() <= 256
+      && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+      && (!data.keys().hasAny(['photoURL']) || (data.photoURL is string && data.photoURL.size() <= 500))
+      && data.role in ['user', 'admin']
+      && data.totalGenerations is int && data.totalGenerations >= 0 && data.totalGenerations <= 10000000
+      && data.totalWordsGenerated is int && data.totalWordsGenerated >= 0 && data.totalWordsGenerated <= 100000000
+      && data.status in ['active', 'suspended']
+      && data.defaultLanguage in ['English', 'Bangla']
+      && data.defaultTone is string && data.defaultTone.size() >= 1 && data.defaultTone.size() <= 60
+      && data.theme in ['light', 'dark']
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data, adminId) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt'])
+      && data.keys().hasOnly(['uid', 'email', 'createdAt'])
+      && data.uid is string && data.uid == adminId && data.uid.size() <= 128
+      && data.email is string && data.email.size() >= 3 && data.email.size() <= 256
+      && data.createdAt is timestamp;
+    }
+
+    function isValidGeneration(data, genId) {
+      return data.keys().hasAll([
+        'id', 'userId', 'toolId', 'toolName', 'category', 'promptSummary',
+        'language', 'tone', 'content', 'wordCount', 'isFavorite',
+        'modelUsed', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'userId', 'toolId', 'toolName', 'category', 'promptSummary',
+        'language', 'tone', 'content', 'wordCount', 'isFavorite',
+        'modelUsed', 'createdAt', 'updatedAt', 'creditsCost'
+      ])
+      && data.id is string && data.id == genId && data.id.size() <= 128
+      && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+      && data.toolId is string && data.toolId.size() >= 1 && data.toolId.size() <= 80
+      && data.toolName is string && data.toolName.size() >= 1 && data.toolName.size() <= 120
+      && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+      && data.promptSummary is string && data.promptSummary.size() >= 1 && data.promptSummary.size() <= 2000
+      && data.language in ['English', 'Bangla']
+      && data.tone is string && data.tone.size() >= 1 && data.tone.size() <= 60
+      && data.content is string && data.content.size() >= 1 && data.content.size() <= 40000
+      && data.wordCount is int && data.wordCount >= 0 && data.wordCount <= 500000
+      && data.isFavorite is bool
+      && data.modelUsed is string && data.modelUsed.size() >= 1 && data.modelUsed.size() <= 80
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidDailyUsage(data) {
+      return data.keys().hasAll([
+        'userId', 'date', 'generationsCount', 'wordsGenerated', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'userId', 'date', 'generationsCount', 'wordsGenerated', 'updatedAt', 'creditsConsumed'
+      ])
+      && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+      && data.date is string && data.date.size() == 10 && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+      && data.generationsCount is int && data.generationsCount >= 0 && data.generationsCount <= 100000
+      && data.wordsGenerated is int && data.wordsGenerated >= 0 && data.wordsGenerated <= 50000000
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidToolConfig(data, toolId) {
+      return data.keys().hasAll([
+        'toolId', 'enabled', 'featured', 'updatedBy', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'toolId', 'enabled', 'featured', 'updatedBy', 'updatedAt', 'creditsCost'
+      ])
+      && data.toolId is string && data.toolId == toolId && data.toolId.size() <= 80
+      && data.enabled is bool
+      && data.featured is bool
+      && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128
+      && data.updatedAt is timestamp;
+    }
+
+    // /users/{userId}
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
+
+      allow create: if isValidId(userId)
+        && isVerified()
+        && isValidUserProfile(incoming(), userId)
+        && !incoming().keys().hasAny(['plan', 'creditsUsed', 'creditsLimit'])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isOwner(userId)
+            && incoming().role == 'user'
+            && incoming().status == 'active'
+            && incoming().totalGenerations == 0
+            && incoming().totalWordsGenerated == 0
+          )
+        );
+
+      allow update: if isValidId(userId)
+        && isVerified()
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().status == existing().status
+            && (
+              // Action: Update preferences or profile name
+              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'defaultLanguage', 'defaultTone', 'theme', 'updatedAt'])
+              // Action: Record activity totals after generation
+              || (
+                incoming().diff(existing()).affectedKeys().hasOnly(['totalGenerations', 'totalWordsGenerated', 'updatedAt'])
+                && incoming().totalGenerations >= existing().totalGenerations
+              )
+            )
+          )
+        );
+
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // /admins/{adminId}
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(adminId)
+        && isAdmin()
+        && isValidAdminRecord(incoming(), adminId)
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(adminId) && isAdmin();
+    }
+
+    // /generations/{generationId}
+    match /generations/{generationId} {
+      allow get: if isValidId(generationId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+
+      allow create: if isValidId(generationId)
+        && isVerified()
+        && isValidGeneration(incoming(), generationId)
+        && !incoming().keys().hasAny(['creditsCost'])
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(generationId)
+        && isVerified()
+        && isValidGeneration(incoming(), generationId)
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            existing().userId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['content', 'wordCount', 'isFavorite', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(generationId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    // /usageDaily/{usageId}
+    match /usageDaily/{usageId} {
+      allow get: if isValidId(usageId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+
+      allow create: if isValidId(usageId)
+        && isVerified()
+        && isValidDailyUsage(incoming())
+        && !incoming().keys().hasAny(['creditsConsumed'])
+        && incoming().userId == request.auth.uid
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(usageId)
+        && isVerified()
+        && isValidDailyUsage(incoming())
+        && incoming().userId == existing().userId
+        && incoming().date == existing().date
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            existing().userId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['generationsCount', 'wordsGenerated', 'updatedAt'])
+            && incoming().generationsCount >= existing().generationsCount
+          )
+        );
+
+      allow delete: if isValidId(usageId) && isAdmin();
+    }
+
+    // /toolConfigs/{toolId}
+    match /toolConfigs/{toolId} {
+      allow get: if isValidId(toolId) && isSignedIn();
+      allow list: if isSignedIn();
+
+      allow create: if isValidId(toolId)
+        && isAdmin()
+        && isValidToolConfig(incoming(), toolId)
+        && !incoming().keys().hasAny(['creditsCost'])
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(toolId)
+        && isAdmin()
+        && isValidToolConfig(incoming(), toolId)
+        && incoming().toolId == existing().toolId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['enabled', 'featured', 'updatedBy', 'updatedAt']);
+
+      allow delete: if isValidId(toolId) && isAdmin();
+    }
+  }
+}
